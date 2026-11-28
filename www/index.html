@@ -149,7 +149,7 @@
     position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:center; justify-content:center; z-index:50; padding:20px;
   }
   .modal-bg.active{display:flex;}
-  .modal{background:var(--bg-card); border:1px solid var(--border-light); border-radius:12px; padding:20px; width:100%; max-width:420px;}
+  .modal{background:var(--bg-card); border:1px solid var(--border-light); border-radius:12px; padding:20px; width:100%; max-width:420px; max-height:90vh; overflow-y:auto;}
   .modal h2{margin:0 0 12px; font-size:15px;}
   .modal label{font-size:12px; color:var(--text-sec); display:block; margin-bottom:6px;}
   .modal input{
@@ -250,6 +250,12 @@
     <label>ID Spreadsheet (opsional / jika dinamis)</label>
     <input id="inputSheetId" type="text" placeholder="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms">
 
+    <label>Nama Tab PL (default: PACKING LIST)</label>
+    <input id="inputTabPl" type="text" placeholder="PACKING LIST">
+
+    <label>Nama Tab Foto (default: Link foto)</label>
+    <input id="inputTabFoto" type="text" placeholder="Link foto">
+
     <label>Repo GitHub untuk update (format: owner/nama-repo)</label>
     <input id="inputRepo" type="text" placeholder="irfanFRizki/xp-scanner">
 
@@ -268,9 +274,11 @@
 
 <script>
 (function(){
-  var APP_VERSION = '1.0.11'; // ⚠️ Naikkan angka ini tiap kali rilis versi baru (samakan dengan tag git vX.Y.Z)
+  var APP_VERSION = '1.0.12'; // ⚠️ Naikkan angka ini tiap kali rilis versi baru (samakan dengan tag git vX.Y.Z)
   var STORAGE_KEY_URL = 'xuping_gas_url';
   var STORAGE_KEY_SHEET_ID = 'xuping_sheet_id';
+  var STORAGE_KEY_TAB_PL = 'xuping_tab_pl';
+  var STORAGE_KEY_TAB_FOTO = 'xuping_tab_foto';
   var STORAGE_KEY_HISTORY = 'xuping_history';
   var STORAGE_KEY_REPO = 'xuping_gh_repo';
   var qrRegionId = 'reader';
@@ -307,6 +315,18 @@
     var s = normalizeSheetId(v);
     if (s) localStorage.setItem(STORAGE_KEY_SHEET_ID, s);
     else localStorage.removeItem(STORAGE_KEY_SHEET_ID);
+  }
+  function getTabPl(){ return localStorage.getItem(STORAGE_KEY_TAB_PL) || 'PACKING LIST'; }
+  function setTabPl(v){
+    var s = String(v || '').trim();
+    if (s) localStorage.setItem(STORAGE_KEY_TAB_PL, s);
+    else localStorage.removeItem(STORAGE_KEY_TAB_PL);
+  }
+  function getTabFoto(){ return localStorage.getItem(STORAGE_KEY_TAB_FOTO) || 'Link foto'; }
+  function setTabFoto(v){
+    var s = String(v || '').trim();
+    if (s) localStorage.setItem(STORAGE_KEY_TAB_FOTO, s);
+    else localStorage.removeItem(STORAGE_KEY_TAB_FOTO);
   }
 
 
@@ -650,10 +670,257 @@
     elStatus.innerHTML = '<span class="spinner"></span><span>' + escapeHtml(msg) + '</span>';
   }
 
+  function normCode(v){
+    return String(v == null ? '' : v)
+      .trim()
+      .toUpperCase()
+      .replace(/^['"\uFEFF]+|['"\uFEFF]+$/g, '')
+      .replace(/^0+/, '');
+  }
+
+  function gvizCellStr(cell){
+    if (!cell || cell.v == null) return '';
+    if (typeof cell.v === 'string') return cell.v.trim();
+    if (cell.f != null){
+      var fs = String(cell.f).trim();
+      if (fs && /^\d+$/.test(fs)) return fs;
+    }
+    return String(cell.v).trim();
+  }
+
+  function findGvizCol(cols, colId, labelHints, fallbackIdx){
+    if (cols && cols.length){
+      for (var i = 0; i < cols.length; i++){
+        if (cols[i] && String(cols[i].id || '').toUpperCase() === colId) return i;
+      }
+      if (labelHints && labelHints.length){
+        for (var j = 0; j < cols.length; j++){
+          var lbl = String((cols[j] && cols[j].label) || '').trim().toLowerCase();
+          for (var k = 0; k < labelHints.length; k++){
+            if (lbl === labelHints[k]) return j;
+          }
+        }
+      }
+    }
+    return fallbackIdx;
+  }
+
+  // JSONP gviz publik bebas-CORS via window.google.visualization.Query.setResponse
+  function gvizRequest(sheetId, sheetName, tq, callback, timeoutMs){
+    var script = document.createElement('script');
+    var settled = false;
+    var timeoutId;
+    var onloadTimer;
+
+    window.google = window.google || {};
+    window.google.visualization = window.google.visualization || {};
+    window.google.visualization.Query = window.google.visualization.Query || {};
+
+    function cleanup(){
+      clearTimeout(timeoutId);
+      clearTimeout(onloadTimer);
+      if (script.parentNode) script.parentNode.removeChild(script);
+    }
+
+    window.google.visualization.Query.setResponse = function(resp){
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback(null, resp);
+    };
+
+    script.onerror = function(){
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback(new Error('Gagal membaca spreadsheet. Cek koneksi & pastikan spreadsheet publik.'));
+    };
+
+    script.onload = function(){
+      if (settled) return;
+      onloadTimer = setTimeout(function(){
+        if (settled) return;
+        settled = true;
+        cleanup();
+        callback(new Error('Spreadsheet tidak merespon gviz (pastikan akses publik & nama tab benar).'));
+      }, 50);
+    };
+
+    timeoutId = setTimeout(function(){
+      if (settled) return;
+      settled = true;
+      cleanup();
+      var e = new Error('Spreadsheet belum merespon (timeout).');
+      e.isTimeout = true;
+      callback(e);
+    }, timeoutMs || 25000);
+
+    var url = 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(sheetId) +
+      '/gviz/tq?tqx=out:json&headers=1&sheet=' + encodeURIComponent(sheetName);
+    if (tq) url += '&tq=' + encodeURIComponent(tq);
+    script.src = url;
+    document.body.appendChild(script);
+  }
+
+  function gvizQueryWithFallback(sheetId, sheetName, tqPrimary, tqNumeric, callback, timeoutMs){
+    gvizRequest(sheetId, sheetName, tqPrimary, function(err, resp){
+      if (err){ callback(err); return; }
+      if (resp && resp.status !== 'error' && resp.table){ callback(null, resp); return; }
+      if (tqNumeric){
+        gvizRequest(sheetId, sheetName, tqNumeric, function(err2, resp2){
+          if (err2){ callback(err2); return; }
+          if (resp2 && resp2.status !== 'error' && resp2.table){ callback(null, resp2); return; }
+          gvizRequest(sheetId, sheetName, '', callback, timeoutMs);
+        }, timeoutMs);
+        return;
+      }
+      gvizRequest(sheetId, sheetName, '', callback, timeoutMs);
+    }, timeoutMs);
+  }
+
+  function directSheetLookup(refCode, sheetId){
+    var refNorm = normCode(refCode);
+    if (!refNorm){
+      setBusy(false);
+      setStatus('Kode "' + refCode + '" tidak valid.', 'err');
+      return;
+    }
+
+    var tabPl = getTabPl();
+    var tabFoto = getTabFoto();
+    var safeNorm = refNorm.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    var isDigits = /^\d+$/.test(refNorm);
+
+    setLoadingStatus('Mencari "' + refCode + '" langsung di Spreadsheet...');
+
+    var tqPl = "SELECT B,C,D,E,F WHERE UPPER(E) CONTAINS '" + safeNorm + "'";
+    var tqPlNum = isDigits ? ('SELECT B,C,D,E,F WHERE E = ' + Number(refNorm)) : '';
+
+    gvizQueryWithFallback(sheetId, tabPl, tqPl, tqPlNum, function(err, resp){
+      if (err){
+        setBusy(false);
+        setStatus(err.message, 'err');
+        return;
+      }
+      if (!resp || resp.status === 'error' || !resp.table){
+        var msg = (resp && resp.errors && resp.errors[0] && resp.errors[0].detailed_message) || 'Gagal membaca tab ' + tabPl + '.';
+        setBusy(false);
+        setStatus('Error sheet: ' + msg, 'err');
+        return;
+      }
+
+      var table = resp.table;
+      var cols = table.cols || [];
+      var idxB = findGvizCol(cols, 'B', ['packing list'], 1);
+      var idxC = findGvizCol(cols, 'C', ['tahun'], 2);
+      var idxE = findGvizCol(cols, 'E', ['name', 'kode', 'code'], 4);
+      var idxF = findGvizCol(cols, 'F', ['item name', 'descripsi', 'deskripsi'], 5);
+
+      var byKode = {};
+      var order = [];
+      (table.rows || []).forEach(function(row){
+        var c = row && row.c;
+        if (!c) return;
+        var kode = gvizCellStr(c[idxE]);
+        if (!kode || normCode(kode) !== refNorm) return;
+
+        var itemName = gvizCellStr(c[idxF]);
+        var deskripsi = itemName || kode;
+        var kolian = gvizCellStr(c[idxB]);
+        var tahun = gvizCellStr(c[idxC]);
+        var label = [kolian, tahun].filter(function(x){ return x; }).join(' ');
+        var key = kolian + '||' + tahun;
+
+        if (!byKode[refNorm]){
+          byKode[refNorm] = { kode: kode, deskripsi: deskripsi, plsSupplier: [], plsAll: [], seen: {} };
+          order.push(refNorm);
+        } else {
+          if (kode.indexOf('0') === 0 && byKode[refNorm].kode.indexOf('0') !== 0) byKode[refNorm].kode = kode;
+          if ((!byKode[refNorm].deskripsi || byKode[refNorm].deskripsi === byKode[refNorm].kode) && itemName){
+            byKode[refNorm].deskripsi = itemName;
+          }
+        }
+        if (label && !byKode[refNorm].seen[key]){
+          byKode[refNorm].seen[key] = true;
+          var plObj = { kolian: kolian, tahun: tahun, label: label };
+          byKode[refNorm].plsSupplier.push(plObj);
+          byKode[refNorm].plsAll.push(plObj);
+        }
+      });
+
+      if (!order.length){
+        setBusy(false);
+        setStatus('Kode "' + refCode + '" tidak ditemukan di ' + tabPl + '.', 'err');
+        return;
+      }
+
+      var tqFoto = "SELECT A,B,E,F WHERE UPPER(A) CONTAINS '" + safeNorm + "'";
+      var tqFotoNum = isDigits ? ('SELECT A,B,E,F WHERE A = ' + Number(refNorm)) : '';
+
+      gvizQueryWithFallback(sheetId, tabFoto, tqFoto, tqFotoNum, function(fotoErr, fotoResp){
+        var fotoUrl = '';
+        var fotoDesc = '';
+        if (!fotoErr && fotoResp && fotoResp.status !== 'error' && fotoResp.table){
+          var fCols = fotoResp.table.cols || [];
+          var fIdxA = findGvizCol(fCols, 'A', ['kode'], 0);
+          var fIdxB = findGvizCol(fCols, 'B', ['descripsi', 'deskripsi'], 1);
+          var fIdxE = findGvizCol(fCols, 'E', ['url'], 4);
+          var fIdxF = findGvizCol(fCols, 'F', ['foto'], 5);
+          var fRows = fotoResp.table.rows || [];
+          for (var i = 0; i < fRows.length; i++){
+            var fc = fRows[i] && fRows[i].c;
+            if (!fc) continue;
+            var fKode = gvizCellStr(fc[fIdxA]);
+            if (fKode && normCode(fKode) === refNorm){
+              fotoUrl = gvizCellStr(fc[fIdxE]) || gvizCellStr(fc[fIdxF]);
+              fotoDesc = gvizCellStr(fc[fIdxB]);
+              if (fotoUrl) break;
+            }
+          }
+        }
+
+        var list = order.map(function(k){
+          var item = byKode[k];
+          return {
+            kode: item.kode,
+            deskripsi: (item.deskripsi && item.deskripsi !== item.kode) ? item.deskripsi : (fotoDesc || item.deskripsi),
+            plsSupplier: item.plsSupplier,
+            plsAll: item.plsAll,
+            foto: fotoUrl
+          };
+        });
+
+        setBusy(false);
+        setStatus('Ditemukan ' + list.length + ' hasil.', 'ok');
+        pushHistory(refCode, list[0].kode);
+        if (list.length === 1){
+          lastMultiContext = null;
+          showSingleResult(list[0], refCode);
+        } else {
+          lastMultiContext = { list: list, ref: refCode };
+          showMultiResult(list, refCode);
+        }
+      }, 25000);
+    }, 25000);
+  }
+
   function doLookup(refCode){
     refCode = String(refCode || '').trim();
     if (!refCode){ setStatus('Ketik atau scan kode dulu.', 'err'); return; }
     if (isSearching) return;
+
+    var sheetId = normalizeSheetId(getSheetId());
+    if (refCode.indexOf('01') === 0){
+      if (!sheetId){
+        setStatus('Kode berawalan 01 membutuhkan ID Spreadsheet. Buka ⚙ Pengaturan dulu.', 'err');
+        openSettings();
+        return;
+      }
+      clearResult();
+      setBusy(true);
+      directSheetLookup(refCode, sheetId);
+      return;
+    }
 
     var gasUrl = getGasUrl();
     if (!gasUrl){
@@ -776,6 +1043,8 @@
   function openSettings(){
     $('inputGasUrl').value = getGasUrl();
     $('inputSheetId').value = getSheetId();
+    $('inputTabPl').value = getTabPl();
+    $('inputTabFoto').value = getTabFoto();
     $('inputRepo').value = getRepo();
     $('appVersionLabel').textContent = 'Versi terpasang: v' + APP_VERSION;
     $('modalSettings').classList.add('active');
@@ -1095,6 +1364,8 @@
   $('btnSaveSettings').addEventListener('click', function(){
     setGasUrl($('inputGasUrl').value.trim());
     setSheetId($('inputSheetId').value);
+    setTabPl($('inputTabPl').value);
+    setTabFoto($('inputTabFoto').value);
     setRepo($('inputRepo').value.trim());
     closeSettings();
     setStatus('Pengaturan disimpan.', 'ok');
@@ -1104,7 +1375,7 @@
   var elVersionBadge = document.getElementById('appVersionBadge');
   if (elVersionBadge) elVersionBadge.textContent = 'v' + APP_VERSION;
 
-  if (!getGasUrl()) openSettings();
+  if (!getGasUrl() && !getSheetId()) openSettings();
   checkForUpdate(true); // cek update senyap saat app dibuka, tanpa ganggu user kalau gagal/tidak ada update
 })();
 </script>
