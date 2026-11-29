@@ -1,6 +1,6 @@
 {
   "name": "xuping-scanner",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "Aplikasi Android scan kode supplier -> kode kanonik (Packing List XUPING)",
   "scripts": {
     "sync": "cap sync android"
