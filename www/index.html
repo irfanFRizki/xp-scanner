@@ -688,6 +688,23 @@
     return String(cell.v).trim();
   }
 
+  function extractYearFromSpn(spn){
+    if (!spn) return '';
+    var maxYear = new Date().getFullYear() + 1;
+    var segs = String(spn).split('/');
+    for (var i = 0; i < segs.length; i++){
+      var seg = segs[i].trim();
+      if (!seg) continue;
+      if (/^[A-Za-z]+-\d{4}$/.test(seg)) continue;
+      var m = seg.match(/(?:^|[^\d])(20\d{2})/);
+      if (m){
+        var y = Number(m[1]);
+        if (y >= 2000 && y <= maxYear) return m[1];
+      }
+    }
+    return '';
+  }
+
   function findGvizCol(cols, colId, labelHints, fallbackIdx){
     if (cols && cols.length){
       for (var i = 0; i < cols.length; i++){
@@ -829,15 +846,7 @@
         var deskripsi = itemName || kode;
         var kolian = gvizCellStr(c[idxB]);
         var tahun = gvizCellStr(c[idxC]);
-        // Fallback: ekstrak tahun 4-digit dari Supplier Part Number (kolom D)
-        // mis. 'A01N-20200517' -> '2020'; tidak cocok kalau tidak ada pola 20xx diawali non-digit
-        if (!tahun) {
-          var spn = gvizCellStr(c[idxD]);
-          if (spn) {
-            var m = spn.match(/(?:^|[^\d])(20\d{2})/);
-            if (m) tahun = m[1];
-          }
-        }
+        if (!tahun) tahun = extractYearFromSpn(gvizCellStr(c[idxD]));
         var label = [kolian, tahun].filter(function(x){ return x; }).join(' ');
         var key = kolian + '||' + tahun;
 
