@@ -706,7 +706,7 @@
   }
 
   // JSONP gviz publik bebas-CORS via window.google.visualization.Query.setResponse
-  function gvizRequest(sheetId, sheetName, tq, callback, timeoutMs){
+  function gvizRequest(sheetId, sheetName, tq, callback, timeoutMs, options){
     var script = document.createElement('script');
     var settled = false;
     var timeoutId;
@@ -756,7 +756,8 @@
     }, timeoutMs || 25000);
 
     var url = 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(sheetId) +
-      '/gviz/tq?tqx=out:json&headers=1&sheet=' + encodeURIComponent(sheetName);
+      '/gviz/tq?tqx=out:json&headers=' + ((options && options.headers === 0) ? '0' : '1') + '&sheet=' + encodeURIComponent(sheetName);
+    if (options && options.range) url += '&range=' + encodeURIComponent(options.range);
     if (tq) url += '&tq=' + encodeURIComponent(tq);
     script.src = url;
     document.body.appendChild(script);
@@ -776,6 +777,47 @@
       }
       gvizRequest(sheetId, sheetName, '', callback, timeoutMs);
     }, timeoutMs);
+  }
+
+  function gvizPlRangeRow(row){
+    var c = row && row.c;
+    if (!c) return null;
+    return {
+      kolian: gvizCellStr(c[0]),
+      tahun: gvizCellStr(c[1]),
+      spn: gvizCellStr(c[2]),
+      kode: gvizCellStr(c[3]),
+      deskripsi: gvizCellStr(c[4])
+    };
+  }
+
+  // Filtered gviz rows lose their source row and return null for merged cells.
+  // Locate the matching physical E row by range, then read B:F there with headers=0.
+  function resolveMergedPlRows(sheetId, sheetName, refNorm, callback){
+    var safeNorm = refNorm.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    var query = "SELECT E WHERE UPPER(E) CONTAINS '" + safeNorm + "'";
+
+    function search(first, last){
+      if (first === last){ readRow(first); return; }
+      var middle = Math.floor((first + last) / 2);
+      gvizRequest(sheetId, sheetName, query, function(err, resp){
+        if (err || !resp || resp.status === 'error' || !resp.table){ callback(err || new Error('Gagal menemukan baris PACKING LIST.')); return; }
+        var matches = (resp.table.rows || []).some(function(row){
+          return normCode(gvizCellStr(row && row.c && row.c[0])) === refNorm;
+        });
+        search(matches ? first : middle + 1, matches ? middle : last);
+      }, 25000, { headers: 0, range: 'E' + first + ':E' + middle });
+    }
+
+    function readRow(sheetRow){
+      gvizRequest(sheetId, sheetName, '', function(rangeErr, rangeResp){
+        if (rangeErr || !rangeResp || rangeResp.status === 'error' || !rangeResp.table){ callback(rangeErr || new Error('Gagal membaca baris PACKING LIST.')); return; }
+        var rangeRow = gvizPlRangeRow((rangeResp.table.rows || [])[0]);
+        callback(null, rangeRow && normCode(rangeRow.kode) === refNorm ? [rangeRow] : []);
+      }, 25000, { headers: 0, range: 'B' + sheetRow + ':F' + sheetRow });
+    }
+
+    search(1, 100000);
   }
 
   function directSheetLookup(refCode, sheetId){
@@ -855,37 +897,28 @@
         return;
       }
 
-      var tqFoto = "SELECT A,B,E,F WHERE UPPER(A) CONTAINS '" + safeNorm + "'";
-      var tqFotoNum = isDigits ? ('SELECT A,B,E,F WHERE A = ' + Number(refNorm)) : '';
-
-      // Fetch ALL rows for this canonical code across entire sheet to build plsAll (like GAS)
-      var tqAll = "SELECT B,C,E WHERE UPPER(E) CONTAINS '" + safeNorm + "'";
-      var tqAllNum = isDigits ? ('SELECT B,C,E WHERE E = ' + Number(refNorm)) : '';
-
-      gvizQueryWithFallback(sheetId, tabPl, tqAll, tqAllNum, function(allErr, allResp){
-        if (!allErr && allResp && allResp.status !== 'error' && allResp.table){
-          var aCols = allResp.table.cols || [];
-          var aIdxB = findGvizCol(aCols, 'B', ['packing list'], 1);
-          var aIdxC = findGvizCol(aCols, 'C', ['tahun'], 2);
-          var aIdxE = findGvizCol(aCols, 'E', ['name', 'kode', 'code'], 4);
-          (allResp.table.rows || []).forEach(function(row){
-            var c = row && row.c;
-            if (!c) return;
-            var kode = gvizCellStr(c[aIdxE]);
-            if (!kode || normCode(kode) !== refNorm) return;
-            var kolian = gvizCellStr(c[aIdxB]);
-            var tahun = gvizCellStr(c[aIdxC]);
-            var label = [kolian, tahun].filter(function(x){ return x; }).join(' ');
-            var key = kolian + '||' + tahun;
-            if (label && !byKode[refNorm].seen[key]){
-              byKode[refNorm].seen[key] = true;
-              var plObj = { kolian: kolian, tahun: tahun, label: label };
-              byKode[refNorm].plsAll.push(plObj);
-            }
+      // Resolve physical rows before adding alternate PL values: gviz WHERE omits merged C values.
+      resolveMergedPlRows(sheetId, tabPl, refNorm, function(mergedErr, mergedRows){
+        if (!mergedErr && mergedRows.length){
+          var matched = byKode[refNorm];
+          mergedRows.forEach(function(merged){
+            var label = [merged.kolian, merged.tahun].filter(function(x){ return x; }).join(' ');
+            var key = merged.kolian + '||' + merged.tahun;
+            if (!label || matched.seen[key]) return;
+            matched.plsSupplier = matched.plsSupplier.filter(function(pl){ return pl.kolian !== merged.kolian || pl.tahun; });
+            matched.plsAll = matched.plsAll.filter(function(pl){ return pl.kolian !== merged.kolian || pl.tahun; });
+            delete matched.seen[merged.kolian + '||'];
+            matched.seen[key] = true;
+            var plObj = { kolian: merged.kolian, tahun: merged.tahun, label: label };
+            matched.plsSupplier.push(plObj);
+            matched.plsAll.push(plObj);
           });
         }
 
-        gvizQueryWithFallback(sheetId, tabFoto, tqFoto, tqFotoNum, function(fotoErr, fotoResp){
+      var tqFoto = "SELECT A,B,E,F WHERE UPPER(A) CONTAINS '" + safeNorm + "'";
+      var tqFotoNum = isDigits ? ('SELECT A,B,E,F WHERE A = ' + Number(refNorm)) : '';
+
+      gvizQueryWithFallback(sheetId, tabFoto, tqFoto, tqFotoNum, function(fotoErr, fotoResp){
         var fotoUrl = '';
         var fotoDesc = '';
         if (!fotoErr && fotoResp && fotoResp.status !== 'error' && fotoResp.table){
@@ -929,7 +962,7 @@
           showMultiResult(list, refCode);
         }
         }, 25000);
-      }, 25000);
+      });
     }, 25000);
   }
 

@@ -27,11 +27,12 @@ vm.runInNewContext(
     extractFn('normCode'),
     extractFn('gvizCellStr'),
     extractFn('findGvizCol'),
-  ].join('\n') + '\nthis.exports = { normCode, gvizCellStr, findGvizCol };',
+    extractFn('gvizPlRangeRow'),
+  ].join('\n') + '\nthis.exports = { normCode, gvizCellStr, findGvizCol, gvizPlRangeRow };',
   sandbox
 );
 
-const { normCode, gvizCellStr, findGvizCol } = sandbox.exports;
+const { normCode, gvizCellStr, findGvizCol, gvizPlRangeRow } = sandbox.exports;
 
 // 1. Column & cell helpers
 assert.strictEqual(normCode('0121260200'), '121260200');
@@ -39,10 +40,19 @@ assert.strictEqual(gvizCellStr({ v: 2021.0, f: '2021' }), '2021');
 assert.strictEqual(gvizCellStr(null), '');
 assert.strictEqual(gvizCellStr(undefined), '');
 
-// Real public-sheet fixture: code 0121260200 has a null PACKING LIST C cell.
-// A missing C value must remain blank; Item Name (F) and photo-folder dates are not years.
-const liveFixture = { c: [{ v: 'XP - 11 AIR' }, null, { v: 'C41/X001237323/RYX-6502' }, { v: '0121260200' }, { v: 'XP CCN MT BARIS MTF PITA BJ LD MAS' }] };
-assert.strictEqual(gvizCellStr(liveFixture.c[1]), '');
+// The filtered response reports null C because the sheet merges C across this group.
+const filteredFixture = { c: [{ v: 'XP - 11 AIR' }, null, { v: 'C41/X001237323/RYX-6502' }, { v: '0121260200' }, { v: 'XP CCN MT BARIS MTF PITA BJ LD MAS' }] };
+assert.strictEqual(gvizCellStr(filteredFixture.c[1]), '');
+
+// Confirmed public gviz range response for B63570:F63570 with headers=0.
+// Range retrieval materializes the merged C value; it is the only source for Tahun.
+const mergedRangeFixture = { c: [{ v: 'XP - 11 AIR' }, { v: '2026' }, { v: 'C41/X001237323/RYX-6502' }, { v: '0121260200' }, { v: 'XP CCN MT BARIS MTF PITA BJ LD MAS' }] };
+assert.strictEqual(JSON.stringify(gvizPlRangeRow(mergedRangeFixture)), JSON.stringify(
+  { kolian: 'XP - 11 AIR', tahun: '2026', spn: 'C41/X001237323/RYX-6502', kode: '0121260200', deskripsi: 'XP CCN MT BARIS MTF PITA BJ LD MAS' }
+));
+assert(mainScript.includes("range: 'E' + first + ':E' + middle"), 'Lookup must locate the physical row before reading merged cells');
+assert(mainScript.includes("range: 'B' + sheetRow + ':F' + sheetRow"), 'Lookup must retrieve Tahun from the matched physical row range');
+assert(mainScript.includes('headers: 0'), 'Range requests must not consume the matched row as a header');
 assert(mainScript.includes('var tahun = gvizCellStr(c[idxC]);'), 'Direct lookup must read year from PACKING LIST column C');
 assert(!mainScript.includes('extractYearFromSpn'), 'Direct lookup must not infer a year from Supplier Part Number');
 assert(!mainScript.includes('function extractYearFromUrl('), 'Direct lookup must not derive a year from URLs or Item Name');
