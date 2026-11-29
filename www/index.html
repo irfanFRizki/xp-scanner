@@ -274,7 +274,7 @@
 
 <script>
 (function(){
-  var APP_VERSION = '1.0.12'; // ⚠️ Naikkan angka ini tiap kali rilis versi baru (samakan dengan tag git vX.Y.Z)
+  var APP_VERSION = '1.0.13'; // ⚠️ Naikkan angka ini tiap kali rilis versi baru (samakan dengan tag git vX.Y.Z)
   var STORAGE_KEY_URL = 'xuping_gas_url';
   var STORAGE_KEY_SHEET_ID = 'xuping_sheet_id';
   var STORAGE_KEY_TAB_PL = 'xuping_tab_pl';
@@ -688,6 +688,23 @@
     return String(cell.v).trim();
   }
 
+  function extractYearFromSpn(spn){
+    if (!spn) return '';
+    var maxYear = new Date().getFullYear() + 1;
+    var segs = String(spn).split('/');
+    for (var i = 0; i < segs.length; i++){
+      var seg = segs[i].trim();
+      if (!seg) continue;
+      if (/^[A-Za-z]+-\d{4}$/.test(seg)) continue;
+      var m = seg.match(/(?:^|[^\d])(20\d{2})/);
+      if (m){
+        var y = Number(m[1]);
+        if (y >= 2000 && y <= maxYear) return m[1];
+      }
+    }
+    return '';
+  }
+
   function findGvizCol(cols, colId, labelHints, fallbackIdx){
     if (cols && cols.length){
       for (var i = 0; i < cols.length; i++){
@@ -813,6 +830,7 @@
       var cols = table.cols || [];
       var idxB = findGvizCol(cols, 'B', ['packing list'], 1);
       var idxC = findGvizCol(cols, 'C', ['tahun'], 2);
+      var idxD = findGvizCol(cols, 'D', ['supplier part number'], 3);
       var idxE = findGvizCol(cols, 'E', ['name', 'kode', 'code'], 4);
       var idxF = findGvizCol(cols, 'F', ['item name', 'descripsi', 'deskripsi'], 5);
 
@@ -828,6 +846,7 @@
         var deskripsi = itemName || kode;
         var kolian = gvizCellStr(c[idxB]);
         var tahun = gvizCellStr(c[idxC]);
+        if (!tahun) tahun = extractYearFromSpn(gvizCellStr(c[idxD]));
         var label = [kolian, tahun].filter(function(x){ return x; }).join(' ');
         var key = kolian + '||' + tahun;
 
