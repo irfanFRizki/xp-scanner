@@ -26,39 +26,37 @@ vm.runInNewContext(
   [
     extractFn('normCode'),
     extractFn('gvizCellStr'),
-    extractFn('extractYearFromSpn'),
     extractFn('findGvizCol'),
-  ].join('\n') + '\nthis.exports = { normCode, gvizCellStr, extractYearFromSpn, findGvizCol };',
+    extractFn('gvizPlRangeRow'),
+  ].join('\n') + '\nthis.exports = { normCode, gvizCellStr, findGvizCol, gvizPlRangeRow };',
   sandbox
 );
 
-const { normCode, gvizCellStr, extractYearFromSpn, findGvizCol } = sandbox.exports;
+const { normCode, gvizCellStr, findGvizCol, gvizPlRangeRow } = sandbox.exports;
 
-// 1. Year fallback extraction cases (including real sheet fixtures)
-const maxYear = new Date().getFullYear() + 1;
-assert.strictEqual(extractYearFromSpn('A01N-20200517'), '2020');
-assert.strictEqual(extractYearFromSpn('C41/X001237323/RYX-6502'), ''); // 0121260200 -> no year, keep blank
-assert.strictEqual(extractYearFromSpn('C34/X000449039/EYX-2042'), ''); // 0151180380 -> model number, not 2042
-assert.strictEqual(extractYearFromSpn('C95/X000861129/UEYX-2098'), ''); // model number, not 2098
-assert.strictEqual(extractYearFromSpn('A69/X000899477/UEYX-2026'), ''); // model number, not year
-assert.strictEqual(extractYearFromSpn('YW309/BW/UWYX-2025'), '');      // model number, not year
-assert.strictEqual(extractYearFromSpn('F11/X000817385/05E2030112'), ''); // future/serial > maxYear
-assert.strictEqual(extractYearFromSpn('C5/X001018756/2024-081702'), '2024');
-assert.strictEqual(extractYearFromSpn('QZ36/X000904514/2023-1027'), '2023');
-assert.strictEqual(extractYearFromSpn('YW61/E10710/E2023100407-1'), '2023');
-assert.strictEqual(extractYearFromSpn('YW32/X001055379/20241103-1'), '2024');
-assert.strictEqual(extractYearFromSpn('A24/X000876487/PS2020-5152'), '2020');
-assert.strictEqual(extractYearFromSpn('A27/E2026020600/JEYX-5289'), '2026');
-assert.strictEqual(extractYearFromSpn('F8/X000895265/2019-31B'), '2019');
-assert.strictEqual(extractYearFromSpn(`TEST-${maxYear + 1}0101`), '');
-assert.strictEqual(extractYearFromSpn(''), '');
-assert.strictEqual(extractYearFromSpn(null), '');
-
-// 2. Column & cell helpers
+// 1. Column & cell helpers
 assert.strictEqual(normCode('0121260200'), '121260200');
 assert.strictEqual(gvizCellStr({ v: 2021.0, f: '2021' }), '2021');
 assert.strictEqual(gvizCellStr(null), '');
 assert.strictEqual(gvizCellStr(undefined), '');
+
+// The filtered response reports null C because the sheet merges C across this group.
+const filteredFixture = { c: [{ v: 'XP - 11 AIR' }, null, { v: 'C41/X001237323/RYX-6502' }, { v: '0121260200' }, { v: 'XP CCN MT BARIS MTF PITA BJ LD MAS' }] };
+assert.strictEqual(gvizCellStr(filteredFixture.c[1]), '');
+
+// Confirmed public gviz range response for B63570:F63570 with headers=0.
+// Range retrieval materializes the merged C value; it is the only source for Tahun.
+const mergedRangeFixture = { c: [{ v: 'XP - 11 AIR' }, { v: '2026' }, { v: 'C41/X001237323/RYX-6502' }, { v: '0121260200' }, { v: 'XP CCN MT BARIS MTF PITA BJ LD MAS' }] };
+assert.strictEqual(JSON.stringify(gvizPlRangeRow(mergedRangeFixture)), JSON.stringify(
+  { kolian: 'XP - 11 AIR', tahun: '2026', spn: 'C41/X001237323/RYX-6502', kode: '0121260200', deskripsi: 'XP CCN MT BARIS MTF PITA BJ LD MAS' }
+));
+assert(mainScript.includes("range: 'E' + first + ':E' + middle"), 'Lookup must locate the physical row before reading merged cells');
+assert(mainScript.includes("range: 'B' + sheetRow + ':F' + sheetRow"), 'Lookup must retrieve Tahun from the matched physical row range');
+assert(mainScript.includes('headers: 0'), 'Range requests must not consume the matched row as a header');
+assert(mainScript.includes('var tahun = gvizCellStr(c[idxC]);'), 'Direct lookup must read year from PACKING LIST column C');
+assert(!mainScript.includes('extractYearFromSpn'), 'Direct lookup must not infer a year from Supplier Part Number');
+assert(!mainScript.includes('function extractYearFromUrl('), 'Direct lookup must not derive a year from URLs or Item Name');
+assert(!mainScript.includes('extractYearFromUrl(gvizCellStr(c[idxF]))'), 'Item Name must never be used as a year source');
 
 const gvizCols = [
   { id: 'B', label: 'Packing List' },
