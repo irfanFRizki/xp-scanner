@@ -274,7 +274,7 @@
 
 <script>
 (function(){
-  var APP_VERSION = '1.0.13'; // ⚠️ Naikkan angka ini tiap kali rilis versi baru (samakan dengan tag git vX.Y.Z)
+  var APP_VERSION = '1.0.14'; // ⚠️ Naikkan angka ini tiap kali rilis versi baru (samakan dengan tag git vX.Y.Z)
   var STORAGE_KEY_URL = 'xuping_gas_url';
   var STORAGE_KEY_SHEET_ID = 'xuping_sheet_id';
   var STORAGE_KEY_TAB_PL = 'xuping_tab_pl';
@@ -876,7 +876,34 @@
       var tqFoto = "SELECT A,B,E,F WHERE UPPER(A) CONTAINS '" + safeNorm + "'";
       var tqFotoNum = isDigits ? ('SELECT A,B,E,F WHERE A = ' + Number(refNorm)) : '';
 
-      gvizQueryWithFallback(sheetId, tabFoto, tqFoto, tqFotoNum, function(fotoErr, fotoResp){
+      // Fetch ALL rows for this canonical code across entire sheet to build plsAll (like GAS)
+      var tqAll = "SELECT B,C,E WHERE UPPER(E) CONTAINS '" + safeNorm + "'";
+      var tqAllNum = isDigits ? ('SELECT B,C,E WHERE E = ' + Number(refNorm)) : '';
+
+      gvizQueryWithFallback(sheetId, tabPl, tqAll, tqAllNum, function(allErr, allResp){
+        if (!allErr && allResp && allResp.status !== 'error' && allResp.table){
+          var aCols = allResp.table.cols || [];
+          var aIdxB = findGvizCol(aCols, 'B', ['packing list'], 1);
+          var aIdxC = findGvizCol(aCols, 'C', ['tahun'], 2);
+          var aIdxE = findGvizCol(aCols, 'E', ['name', 'kode', 'code'], 4);
+          (allResp.table.rows || []).forEach(function(row){
+            var c = row && row.c;
+            if (!c) return;
+            var kode = gvizCellStr(c[aIdxE]);
+            if (!kode || normCode(kode) !== refNorm) return;
+            var kolian = gvizCellStr(c[aIdxB]);
+            var tahun = gvizCellStr(c[aIdxC]);
+            var label = [kolian, tahun].filter(function(x){ return x; }).join(' ');
+            var key = kolian + '||' + tahun;
+            if (label && !byKode[refNorm].seen[key]){
+              byKode[refNorm].seen[key] = true;
+              var plObj = { kolian: kolian, tahun: tahun, label: label };
+              byKode[refNorm].plsAll.push(plObj);
+            }
+          });
+        }
+
+        gvizQueryWithFallback(sheetId, tabFoto, tqFoto, tqFotoNum, function(fotoErr, fotoResp){
         var fotoUrl = '';
         var fotoDesc = '';
         if (!fotoErr && fotoResp && fotoResp.status !== 'error' && fotoResp.table){
@@ -919,6 +946,7 @@
           lastMultiContext = { list: list, ref: refCode };
           showMultiResult(list, refCode);
         }
+        }, 25000);
       }, 25000);
     }, 25000);
   }
